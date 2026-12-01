@@ -1,4 +1,4 @@
-LOIKO LORO +clip    LOIKO-S LOIKO-S+clip  LOIKO-E   LOOIO-E +clip
+LOIKO LOOIO +clip    LOIKO-S LOIKO-S+clip 
 
 
 
