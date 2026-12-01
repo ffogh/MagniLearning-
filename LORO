@@ -1,0 +1,51 @@
+
+        _reset_mem(); _t0 = time()
+        mmm=make_mlp(seed); om=torch.optim.Adam(mmm.parameters(),lr=LR)
+        sm=torch.optim.lr_scheduler.CosineAnnealingLR(om,EPOCHS,eta_min=LR_MIN)
+        lbc=1.0
+        for ep in range(EPOCHS):
+            om.zero_grad(); res=rfn(x_col,mmm)
+            Lr_=[]; Ld_=[]
+            for k in range(R):
+                mk=(reg_ids==k)
+                Lk=res[mk].mean() if mk.any() else torch.tensor(0.,device=device)
+                Lr_.append(Lk); Ld_.append(Lk.detach())
+            Ls=torch.stack(Ld_); Le=Ls.mean()
+            g=torch.zeros(R,device=device)
+            for k in range(R):
+                L_without_k=(Ls.sum()-Ls[k])/(R-1)
+                g[k]=(Le-L_without_k)/(torch.abs(Le)+EPS)
+            a=torch.softmax(BETA*g,dim=0)
+            Lp=sum(a[k]*Lr_[k] for k in range(R)); Lb=bcfn(mmm)
+            if(ep+1)%50==0 and ep>0:
+                pv=Lp.detach().item(); bv=Lb.detach().item()
+                target_lbc = max(1.,min(10.,pv/(bv+EPS))) if bv>EPS else 1.
+                lbc = 0.9*lbc + 0.1*target_lbc   # EMA: instantaneous ratio is noisy
+            (Lp+lbc*Lb).backward()
+            torch.nn.utils.clip_grad_norm_(mmm.parameters(),CLIP); om.step(); sm.step()
+            if(ep+1)%LOG_FREQ==0:
+                idx=(ep+1)//LOG_FREQ-1
+                mm[trial,idx],ml[trial,idx]=metrics(mmm,ue)
+        with torch.no_grad():
+            sol_m[trial] = mmm(x_test).cpu().numpy().flatten()
+        magni_time_total += (time() - _t0)
+        magni_mem_peak = max(magni_mem_peak, _peak_mem_mb())
+
+    err_p = np.abs(sol_p - ue[None,:])   # (N_TRIALS, n_x)
+    err_m = np.abs(sol_m - ue[None,:])
+
+    return {
+        'pinn_mse_mean':pm.mean(0),  'pinn_mse_std':pm.std(0, ddof=1),
+        'pinn_l2r_mean':pl.mean(0),  'pinn_l2r_std':pl.std(0, ddof=1),
+        'magni_mse_mean':mm.mean(0), 'magni_mse_std':mm.std(0, ddof=1),
+        'magni_l2r_mean':ml.mean(0), 'magni_l2r_std':ml.std(0, ddof=1),
+
+        'sol_p_mean':sol_p.mean(0),  'sol_p_std':sol_p.std(0, ddof=1),
+        'sol_m_mean':sol_m.mean(0),  'sol_m_std':sol_m.std(0, ddof=1),
+
+        'err_p_mean':err_p.mean(0),  'err_p_std':err_p.std(0, ddof=1),
+        'err_m_mean':err_m.mean(0),  'err_m_std':err_m.std(0, ddof=1),
+
+        'pinn_time_sec':pinn_time_total,   'magni_time_sec':magni_time_total,
+        'pinn_mem_mb':pinn_mem_peak,        'magni_mem_mb':magni_mem_peak,
+    }
