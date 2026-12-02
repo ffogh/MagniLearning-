@@ -1,0 +1,63 @@
+_reset_mem(); _t0 = time()
+        mmm=make_mlp(seed); om=torch.optim.Adam(mmm.parameters(),lr=LR)
+        sm=torch.optim.lr_scheduler.CosineAnnealingLR(om,EPOCHS,eta_min=LR_MIN)
+        lbc=1.0
+        for ep in range(EPOCHS):
+            om.zero_grad()
+            Lpde = rfn(x_col, mmm).mean()   # PDE residual: clean, unweighted
+
+            u_left  = mmm(x0_pt)[0,0]
+            u_right = mmm(x1_pt)[0,0]
+            L_left_clean  = (u_left  - u0_val)**2
+            L_right_clean = (u_right - u1_val)**2
+
+            eta0 = NOISE_STD_BC * bc_scale * torch.randn((), generator=gen, device=device)
+            eta1 = NOISE_STD_BC * bc_scale * torch.randn((), generator=gen, device=device)
+            U_left  = (u_left  - (u0_val+eta0.item()))**2
+            U_right = (u_right - (u1_val+eta1.item()))**2
+
+            # kappa: leave-one-out confidence, from DETACHED noisy BC losses
+            U_left_d, U_right_d = U_left.detach(), U_right.detach()
+            U_avg = 0.5*(U_left_d+U_right_d)
+            Delta_left  = U_right_d - U_avg   # leave-left-out = the other point
+            Delta_right = U_left_d  - U_avg
+            kappa_left  = torch.sigmoid(ALPHA_LOIKO*Delta_left) ** GAMMA_LOIKO
+            kappa_right = torch.sigmoid(ALPHA_LOIKO*Delta_right) ** GAMMA_LOIKO
+
+            L_left_bc  = kappa_left*U_left   + (1-kappa_left) *L_left_clean
+            L_right_bc = kappa_right*U_right + (1-kappa_right)*L_right_clean
+            Lbc = 0.5*(L_left_bc + L_right_bc)
+
+            if(ep+1)%50==0 and ep>0:
+                pv=Lpde.detach().item(); bv=Lbc.detach().item()
+                target_lbc = max(1.,min(10.,pv/(bv+EPS))) if bv>EPS else 1.
+                lbc = 0.9*lbc + 0.1*target_lbc   # EMA: instantaneous ratio is noisy
+
+            (Lpde + lbc*Lbc).backward()
+            torch.nn.utils.clip_grad_norm_(mmm.parameters(),CLIP); om.step(); sm.step()
+            if(ep+1)%LOG_FREQ==0:
+                idx=(ep+1)//LOG_FREQ-1
+                mm[trial,idx],ml[trial,idx]=metrics(mmm,ue)
+        with torch.no_grad():
+            sol_m[trial] = mmm(x_test).cpu().numpy().flatten()
+        magni_time_total += (time() - _t0)
+        magni_mem_peak = max(magni_mem_peak, _peak_mem_mb())
+
+    err_p = np.abs(sol_p - ue[None,:])
+    err_m = np.abs(sol_m - ue[None,:])
+
+    return {
+        'pinn_mse_mean':pm.mean(0),  'pinn_mse_std':pm.std(0, ddof=1),
+        'pinn_l2r_mean':pl.mean(0),  'pinn_l2r_std':pl.std(0, ddof=1),
+        'magni_mse_mean':mm.mean(0), 'magni_mse_std':mm.std(0, ddof=1),
+        'magni_l2r_mean':ml.mean(0), 'magni_l2r_std':ml.std(0, ddof=1),
+
+        'sol_p_mean':sol_p.mean(0),  'sol_p_std':sol_p.std(0, ddof=1),
+        'sol_m_mean':sol_m.mean(0),  'sol_m_std':sol_m.std(0, ddof=1),
+
+        'err_p_mean':err_p.mean(0),  'err_p_std':err_p.std(0, ddof=1),
+        'err_m_mean':err_m.mean(0),  'err_m_std':err_m.std(0, ddof=1),
+
+        'pinn_time_sec':pinn_time_total,   'magni_time_sec':magni_time_total,
+        'pinn_mem_mb':pinn_mem_peak,        'magni_mem_mb':magni_mem_peak,
+    }
